@@ -153,6 +153,12 @@ EKF2::EKF2(bool multi_mode, const px4::wq_config_t &config, bool replay_mode):
 #endif // CONFIG_EKF2_TERRAIN
 #if defined(CONFIG_EKF2_RANGE_FINDER)
 	_param_ekf2_rng_ctrl(_params->rng_ctrl),
+	_param_ekf2_rng_hgt_mode(_params->rng_hgt_mode),
+	_param_ekf2_rng_sf_gate(_params->rng_sf_gate),
+	_param_ekf2_rng_sf_d_vz(_params->rng_sf_descend_vz),
+	_param_ekf2_rng_sf_c_vz(_params->rng_sf_climb_vz),
+	_param_ekf2_rng_sf_hold(_params->rng_sf_hold),
+	_param_ekf2_rng_sf_rec(_params->rng_sf_recover_rate),
 	_param_ekf2_rng_delay(_params->range_delay_ms),
 	_param_ekf2_rng_noise(_params->range_noise),
 	_param_ekf2_rng_sfe(_params->range_noise_scaler),
@@ -799,6 +805,7 @@ void EKF2::Run()
 			PublishEventFlags(now);
 			PublishStatus(now);
 			PublishStatusFlags(now);
+			PublishHeightStatus(now);
 
 			if (_param_ekf2_log_verbose.get()) {
 				PublishAidSourceStatus(now);
@@ -843,6 +850,316 @@ void EKF2::Run()
 
 	// re-schedule as backup timeout
 	ScheduleDelayed(100_ms);
+}
+
+uint8_t EKF2::convertHeightSensorToHeightStatusRef(HeightSensor sensor) const
+{
+	switch (sensor) {
+	case HeightSensor::BARO:
+		return estimator_height_status_s::HEIGHT_REF_BARO;
+
+	case HeightSensor::GNSS:
+		return estimator_height_status_s::HEIGHT_REF_GNSS;
+
+	case HeightSensor::RANGE:
+		return estimator_height_status_s::HEIGHT_REF_RANGE;
+
+	case HeightSensor::EV:
+		return estimator_height_status_s::HEIGHT_REF_EV;
+
+	case HeightSensor::UNKNOWN:
+	default:
+		return estimator_height_status_s::HEIGHT_REF_UNKNOWN;
+	}
+}
+
+uint8_t EKF2::getHeightFuseMask() const
+{
+	uint8_t mask = 0;
+
+	if (_ekf.control_status_flags().baro_hgt) {
+		mask |= 1u << 0;
+	}
+
+	if (_ekf.control_status_flags().gps_hgt) {
+		mask |= 1u << 1;
+	}
+
+	if (_ekf.control_status_flags().rng_hgt) {
+		mask |= 1u << 2;
+	}
+
+	if (_ekf.control_status_flags().ev_hgt) {
+		mask |= 1u << 3;
+	}
+
+	return mask;
+}
+
+uint8_t EKF2::getRangeRole() const
+{
+	const bool rng_hgt = _ekf.control_status_flags().rng_hgt;
+	const bool rng_terrain = _ekf.control_status_flags().rng_terrain;
+	const bool opt_flow_terrain = _ekf.control_status_flags().opt_flow_terrain;
+	const bool range_is_ref = (_ekf.getHeightSensorRef() == HeightSensor::RANGE);
+
+	if (rng_hgt && range_is_ref) {
+		return estimator_height_status_s::RANGE_ROLE_HEIGHT_REFERENCE;
+	}
+
+	if (rng_hgt && !range_is_ref) {
+		return estimator_height_status_s::RANGE_ROLE_AIDING_ONLY;
+	}
+
+	if (!rng_hgt && (rng_terrain || opt_flow_terrain)) {
+		return estimator_height_status_s::RANGE_ROLE_TERRAIN_ONLY;
+	}
+
+	return estimator_height_status_s::RANGE_ROLE_OFF;
+}
+
+void EKF2::sendHeightReferenceEvent(const estimator_height_status_s &height_status)
+{
+	const bool height_ref_state_changed =
+		(height_status.configured_ref != _last_height_event_configured_ref)
+		|| (height_status.active_ref != _last_height_event_active_ref)
+		|| (height_status.ref_fallback != _last_height_event_fallback);
+
+	if (!height_ref_state_changed) {
+		return;
+	}
+
+	if (height_status.ref_fallback) {
+		sendHeightReferenceFallbackEvent(height_status.configured_ref, height_status.active_ref);
+
+	} else if ((height_status.configured_ref == height_status.active_ref)
+		   && (height_status.active_ref != estimator_height_status_s::HEIGHT_REF_UNKNOWN)) {
+		sendHeightReferenceRecoveredEvent(height_status.active_ref);
+	}
+
+	_last_height_event_configured_ref = height_status.configured_ref;
+	_last_height_event_active_ref = height_status.active_ref;
+	_last_height_event_fallback = height_status.ref_fallback;
+}
+
+void EKF2::sendHeightReferenceFallbackEvent(uint8_t configured_ref, uint8_t active_ref)
+{
+	if (configured_ref == estimator_height_status_s::HEIGHT_REF_RANGE) {
+		switch (active_ref) {
+		case estimator_height_status_s::HEIGHT_REF_BARO:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: RANGE unavailable, using BARO");
+
+			events::send(events::ID("ekf2_hgt_rng_to_baro"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: RANGE unavailable, using BARO");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_GNSS:
+			mavlink_log_critical(&_mavlink_log_pub, "EKF2 height ref: RANGE unavailable, using GNSS");
+
+			events::send(events::ID("ekf2_hgt_rng_to_gnss"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: RANGE unavailable, using GNSS");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_EV:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: RANGE unavailable, using EV");
+
+			events::send(events::ID("ekf2_hgt_rng_to_ev"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: RANGE unavailable, using EV");
+			return;
+
+		default:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: RANGE unavailable");
+
+			events::send(events::ID("ekf2_hgt_rng_lost"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: RANGE unavailable");
+			return;
+		}
+	}
+
+	if (configured_ref == estimator_height_status_s::HEIGHT_REF_BARO) {
+		switch (active_ref) {
+		case estimator_height_status_s::HEIGHT_REF_GNSS:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: BARO unavailable, using GNSS");
+
+			events::send(events::ID("ekf2_hgt_baro_to_gnss"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: BARO unavailable, using GNSS");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_RANGE:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: BARO unavailable, using RANGE");
+
+			events::send(events::ID("ekf2_hgt_baro_to_rng"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: BARO unavailable, using RANGE");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_EV:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: BARO unavailable, using EV");
+
+			events::send(events::ID("ekf2_hgt_baro_to_ev"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: BARO unavailable, using EV");
+			return;
+
+		default:
+			mavlink_log_critical(&_mavlink_log_pub, "EKF2 height ref: BARO unavailable");
+
+			events::send(events::ID("ekf2_hgt_baro_lost"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: BARO unavailable");
+			return;
+		}
+	}
+
+	if (configured_ref == estimator_height_status_s::HEIGHT_REF_GNSS) {
+		switch (active_ref) {
+		case estimator_height_status_s::HEIGHT_REF_BARO:
+			mavlink_log_critical(&_mavlink_log_pub, "EKF2 height ref: GNSS unavailable, using BARO");
+
+			events::send(events::ID("ekf2_hgt_gnss_to_baro"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: GNSS unavailable, using BARO");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_RANGE:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: GNSS unavailable, using RANGE");
+
+			events::send(events::ID("ekf2_hgt_gnss_to_rng"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: GNSS unavailable, using RANGE");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_EV:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: GNSS unavailable, using EV");
+
+			events::send(events::ID("ekf2_hgt_gnss_to_ev"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: GNSS unavailable, using EV");
+			return;
+
+		default:
+			mavlink_log_critical(&_mavlink_log_pub, "EKF2 height ref: GNSS unavailable");
+
+			events::send(events::ID("ekf2_hgt_gnss_lost"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: GNSS unavailable");
+			return;
+		}
+	}
+
+	if (configured_ref == estimator_height_status_s::HEIGHT_REF_EV) {
+		switch (active_ref) {
+		case estimator_height_status_s::HEIGHT_REF_BARO:
+			mavlink_log_critical(&_mavlink_log_pub, "EKF2 height ref: EV unavailable, using BARO");
+
+			events::send(events::ID("ekf2_hgt_ev_to_baro"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: EV unavailable, using BARO");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_GNSS:
+			mavlink_log_critical(&_mavlink_log_pub,"EKF2 height ref: EV unavailable, using GNSS");
+
+			events::send(events::ID("ekf2_hgt_ev_to_gnss"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: EV unavailable, using GNSS");
+			return;
+
+		case estimator_height_status_s::HEIGHT_REF_RANGE:
+			mavlink_log_critical(&_mavlink_log_pub, "EKF2 height ref: EV unavailable, using RANGE");
+
+			events::send(events::ID("ekf2_hgt_ev_to_rng"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: EV unavailable, using RANGE");
+			return;
+
+		default:
+			mavlink_log_critical(&_mavlink_log_pub,   "EKF2 height ref: EV unavailable");
+
+			events::send(events::ID("ekf2_hgt_ev_lost"),
+				     events::Log::Critical,
+				     "EKF2 height reference fallback: EV unavailable");
+			return;
+		}
+	}
+
+	mavlink_log_critical(&_mavlink_log_pub,"EKF2 height reference fallback active");
+
+	events::send(events::ID("ekf2_hgt_ref_fallback"),
+		     events::Log::Critical,
+		     "EKF2 height reference fallback active");
+}
+
+void EKF2::sendHeightReferenceRecoveredEvent(uint8_t active_ref)
+{
+	switch (active_ref) {
+	case estimator_height_status_s::HEIGHT_REF_BARO:
+		// mavlink_log_info(&_mavlink_log_pub, "EKF2 height ref recovered: using BARO");
+
+		events::send(events::ID("ekf2_hgt_baro_recovered"),
+			     events::Log::Info,
+			     "EKF2 height reference recovered: using BARO");
+		break;
+
+	case estimator_height_status_s::HEIGHT_REF_GNSS:
+		// mavlink_log_info(&_mavlink_log_pub, "EKF2 height ref recovered: using GNSS");
+
+		events::send(events::ID("ekf2_hgt_gnss_recovered"),
+			     events::Log::Info,
+			     "EKF2 height reference recovered: using GNSS");
+		break;
+
+	case estimator_height_status_s::HEIGHT_REF_RANGE:
+		// mavlink_log_info(&_mavlink_log_pub, "EKF2 height ref recovered: using RANGE");
+
+		events::send(events::ID("ekf2_hgt_rng_recovered"),
+			     events::Log::Info,
+			     "EKF2 height reference recovered: using RANGE");
+		break;
+
+	case estimator_height_status_s::HEIGHT_REF_EV:
+		// mavlink_log_info(&_mavlink_log_pub, "EKF2 height ref recovered: using EV");
+
+		events::send(events::ID("ekf2_hgt_ev_recovered"),
+			     events::Log::Info,
+			     "EKF2 height reference recovered: using EV");
+		break;
+
+	default:
+		break;
+	}
+}
+
+void EKF2::PublishHeightStatus(const hrt_abstime &timestamp)
+{
+	estimator_height_status_s height_status{};
+	height_status.timestamp = timestamp;
+
+	const HeightSensor configured_height_ref = _ekf.getConfiguredHeightSensorRef();
+	const HeightSensor active_height_ref = _ekf.getHeightSensorRef();
+
+	height_status.configured_ref = convertHeightSensorToHeightStatusRef(configured_height_ref);
+	height_status.active_ref = convertHeightSensorToHeightStatusRef(active_height_ref);
+	height_status.fuse_mask = getHeightFuseMask();
+
+	// vehicle_local_position.z follows the active height reference semantics.
+	height_status.semantics = height_status.active_ref;
+
+	height_status.range_role = getRangeRole();
+
+	height_status.ref_fallback = (configured_height_ref != active_height_ref) && (active_height_ref != HeightSensor::UNKNOWN);
+
+	height_status.range_aid_only = _ekf.control_status_flags().rng_hgt && (active_height_ref != HeightSensor::RANGE);
+
+	// send events if height reference changed
+	sendHeightReferenceEvent(height_status);
+
+	_estimator_height_status_pub.publish(height_status);
 }
 
 void EKF2::VerifyParams()
@@ -1900,12 +2217,14 @@ void EKF2::PublishStatusFlags(const hrt_abstime &timestamp)
 		status_flags.cs_mag_dec               = _ekf.control_status_flags().mag_dec;
 		status_flags.cs_in_air                = _ekf.control_status_flags().in_air;
 		status_flags.cs_wind                  = _ekf.control_status_flags().wind;
+
 		status_flags.cs_baro_hgt              = _ekf.control_status_flags().baro_hgt;
 		status_flags.cs_rng_hgt               = _ekf.control_status_flags().rng_hgt;
 		status_flags.cs_gps_hgt               = _ekf.control_status_flags().gps_hgt;
 		status_flags.cs_ev_pos                = _ekf.control_status_flags().ev_pos;
 		status_flags.cs_ev_yaw                = _ekf.control_status_flags().ev_yaw;
 		status_flags.cs_ev_hgt                = _ekf.control_status_flags().ev_hgt;
+
 		status_flags.cs_fuse_beta             = _ekf.control_status_flags().fuse_beta;
 		status_flags.cs_mag_field_disturbed   = _ekf.control_status_flags().mag_field_disturbed;
 		status_flags.cs_fixed_wing            = _ekf.control_status_flags().fixed_wing;

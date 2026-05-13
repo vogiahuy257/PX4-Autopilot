@@ -34,6 +34,87 @@ parameters:
       unit: ms
       reboot_required: true
       decimal: 1
+    EKF2_RNG_HGT_MD:
+      description:
+        short: Range height mode
+        long: |
+          Controls how range finder measurements are used for EKF height estimation.
+          0: Legacy PX4 behavior.
+          1: Stable floor mode. Range can be used as the primary height reference,
+          but sudden changes in the surface below the vehicle are prevented from
+          directly moving local_position.z. This is intended for indoor optical-flow
+          flight over tables or uneven surfaces.
+      type: enum
+      values:
+        0: Legacy
+        1: Stable floor
+      default: 0
+
+    EKF2_RNG_SF_GATE:
+      description:
+        short: Stable floor surface change gate
+        long: |
+          Surface height change threshold. If the range innovation magnitude is
+          greater than this value and the vehicle vertical motion is not consistent
+          with that change, range height updates are blocked.
+      type: float
+      default: 0.25
+      min: 0.05
+      max: 2.0
+      unit: m
+      decimal: 2
+
+    EKF2_RNG_SF_D_VZ:
+      description:
+        short: Stable floor descent velocity gate
+        long: |
+          If NED vertical velocity is greater than this value, a shorter range
+          measurement can be accepted as real descent instead of a raised surface.
+      type: float
+      default: 0.30
+      min: 0.05
+      max: 2.0
+      unit: m/s
+      decimal: 2
+
+    EKF2_RNG_SF_C_VZ:
+      description:
+        short: Stable floor climb velocity gate
+        long: |
+          If NED vertical velocity is more negative than this value, a longer range
+          measurement can be accepted as real climb instead of a lower surface.
+      type: float
+      default: 0.30
+      min: 0.05
+      max: 2.0
+      unit: m/s
+      decimal: 2
+
+    EKF2_RNG_SF_HOLD:
+      description:
+        short: Stable floor hold time
+        long: |
+          Time to block range height updates after detecting a raised or lower
+          surface under the vehicle.
+      type: float
+      default: 0.70
+      min: 0.0
+      max: 5.0
+      unit: s
+      decimal: 2
+
+    EKF2_RNG_SF_REC:
+      description:
+        short: Stable floor recovery rate
+        long: |
+          Reserved parameter for limiting how fast a new stable surface can be
+          accepted in future refinements.
+      type: float
+      default: 0.10
+      min: 0.0
+      max: 1.0
+      unit: m/s
+      decimal: 2
     EKF2_RNG_GATE:
       description:
         short: Gate size for range finder fusion

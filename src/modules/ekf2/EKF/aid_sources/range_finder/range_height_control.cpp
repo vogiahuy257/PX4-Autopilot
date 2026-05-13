@@ -40,6 +40,97 @@
 #include "ekf_derivation/generated/compute_hagl_h.h"
 #include "ekf_derivation/generated/compute_hagl_innov_var.h"
 
+bool Ekf::isStableFloorModeActive() const
+{
+	return (_params.rng_hgt_mode == static_cast<int32_t>(RangeHeightMode::STABLE_FLOOR))
+	       && (_params.height_sensor_ref == static_cast<int32_t>(HeightSensor::RANGE))
+	       && (_params.rng_ctrl == static_cast<int32_t>(RngCtrl::ENABLED));
+}
+
+StableFloorState Ekf::classifyStableFloorSurface(const estimator_aid_source1d_s &aid_src) const
+{
+	if (!isStableFloorModeActive()) {
+		return StableFloorState::NORMAL_FLOOR;
+	}
+
+	if (!_control_status.flags.in_air) {
+		return StableFloorState::NORMAL_FLOOR;
+	}
+
+	if (!PX4_ISFINITE(aid_src.innovation)) {
+		return StableFloorState::NORMAL_FLOOR;
+	}
+
+	// Range/HAGL innovation convention:
+	// innovation = getHagl() - measurement.
+	//
+	// Positive large innovation:
+	// measurement is shorter than predicted HAGL, usually a raised surface/table.
+	const bool raised_surface =
+		(aid_src.innovation > _params.rng_sf_gate)
+		&& (_state.vel(2) < _params.rng_sf_descend_vz);
+
+	// Negative large innovation:
+	// measurement is longer than predicted HAGL, usually lower surface/table edge.
+	const bool lower_surface =
+		(aid_src.innovation < -_params.rng_sf_gate)
+		&& (_state.vel(2) > -_params.rng_sf_climb_vz);
+
+	if (raised_surface) {
+		return StableFloorState::RAISED_SURFACE;
+	}
+
+	if (lower_surface) {
+		return StableFloorState::LOWER_SURFACE;
+	}
+
+	return StableFloorState::NORMAL_FLOOR;
+}
+
+void Ekf::updateStableFloorRangeHeightFusion(estimator_aid_source1d_s &aid_src,
+		const imuSample &imu_sample,
+		bool &update_height,
+		bool &update_terrain)
+{
+	if (!isStableFloorModeActive()) {
+		return;
+	}
+
+	const StableFloorState new_state = classifyStableFloorSurface(aid_src);
+
+	if (new_state != StableFloorState::NORMAL_FLOOR) {
+		_stable_floor_state = new_state;
+		_time_last_stable_floor_event_us = imu_sample.time_us;
+	}
+
+	const uint64_t hold_time_us = static_cast<uint64_t>(_params.rng_sf_hold * 1e6f);
+	const bool hold_active = isRecent(_time_last_stable_floor_event_us, hold_time_us);
+
+	switch (_stable_floor_state) {
+	case StableFloorState::NORMAL_FLOOR:
+		break;
+	case StableFloorState::RAISED_SURFACE:
+	case StableFloorState::LOWER_SURFACE:
+		if (hold_active) {
+			// Main protection:
+			// do not allow sudden surface changes to move local_position.z.
+			update_height = false;
+
+			// Keep terrain update enabled so optical flow can still use the
+			// currently observed surface height for scale.
+			update_terrain = true;
+
+			// Allow terrain-only update even if the HAGL innovation is large.
+			aid_src.innovation_rejected = false;
+
+		} else {
+			_stable_floor_state = StableFloorState::NORMAL_FLOOR;
+		}
+
+		break;
+	}
+}
+
 void Ekf::controlRangeHaglFusion(const imuSample &imu_sample)
 {
 	static constexpr const char *HGT_SRC_NAME = "RNG";
@@ -174,7 +265,12 @@ void Ekf::controlRangeHaglFusion(const imuSample &imu_sample)
 		if (_control_status.flags.rng_hgt || _control_status.flags.rng_terrain) {
 			if (continuing_conditions_passing) {
 
-				fuseHaglRng(aid_src, _control_status.flags.rng_hgt, _control_status.flags.rng_terrain);
+				bool update_height = _control_status.flags.rng_hgt;
+				bool update_terrain = _control_status.flags.rng_terrain;
+
+				updateStableFloorRangeHeightFusion(aid_src, imu_sample, update_height, update_terrain);
+
+				fuseHaglRng(aid_src, update_height, update_terrain);
 
 				const bool is_fusion_failing = isTimedOut(aid_src.time_last_fuse, _params.hgt_fusion_timeout_max);
 
@@ -217,9 +313,14 @@ void Ekf::controlRangeHaglFusion(const imuSample &imu_sample)
 				if (_control_status.flags.opt_flow_terrain) {
 					if (!aid_src.innovation_rejected) {
 						_control_status.flags.rng_terrain = true;
-						fuseHaglRng(aid_src, _control_status.flags.rng_hgt, _control_status.flags.rng_terrain);
-					}
 
+						bool update_height = _control_status.flags.rng_hgt;
+						bool update_terrain = _control_status.flags.rng_terrain;
+
+						updateStableFloorRangeHeightFusion(aid_src, imu_sample, update_height, update_terrain);
+
+						fuseHaglRng(aid_src, update_height, update_terrain);
+					}
 				} else {
 					if (aid_src.innovation_rejected) {
 						resetTerrainToRng(aid_src);

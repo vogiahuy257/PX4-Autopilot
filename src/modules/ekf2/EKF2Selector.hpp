@@ -38,6 +38,7 @@
 #include <px4_platform_common/log.h>
 #include <px4_platform_common/module.h>
 #include <px4_platform_common/module_params.h>
+#include <px4_platform_common/events.h>
 #include <px4_platform_common/time.h>
 #include <lib/hysteresis/hysteresis.h>
 #include <lib/mathlib/mathlib.h>
@@ -55,6 +56,8 @@
 #include <uORB/topics/vehicle_global_position.h>
 #include <uORB/topics/vehicle_odometry.h>
 #include <uORB/topics/wind.h>
+#include <uORB/topics/estimator_height_status.h>
+#include "VerticalHandoverManager.hpp"
 
 #if CONSTRAINED_MEMORY
 # define EKF2_MAX_INSTANCES 2
@@ -90,6 +93,16 @@ private:
 	void PublishVehicleGlobalPosition();
 	void PublishVehicleOdometry();
 	void PublishWindEstimate();
+	VerticalHandoverManager _verticalHandoverManager{};
+
+	float _verticalOutputOffsetZ{0.0f};
+	uint8_t _verticalOffsetInstance{INVALID_INSTANCE};
+	bool SelectInstanceWithVerticalHandover(uint8_t candidateInstance);
+
+	bool GetEstimatorLocalPositionForHandover(uint8_t instance, vehicle_local_position_s &localPosition);
+
+	void ApplyVerticalOutputOffset(vehicle_local_position_s &localPosition) const;
+	void ApplyVerticalOutputOffset(vehicle_odometry_s &odometry) const;
 
 	bool SelectInstance(uint8_t instance);
 
@@ -115,6 +128,7 @@ private:
 		uORB::SubscriptionCallbackWorkItem estimator_status_sub;
 
 		uORB::Subscription estimator_local_position_sub;
+		uORB::Subscription estimator_local_position_eval_sub;
 		uORB::Subscription estimator_global_position_sub;
 		uORB::Subscription estimator_odometry_sub;
 		uORB::Subscription estimator_wind_sub;
@@ -251,7 +265,9 @@ private:
 		(ParamFloat<px4::params::EKF2_SEL_IMU_RAT>) _param_ekf2_sel_imu_angle_rate,
 		(ParamFloat<px4::params::EKF2_SEL_IMU_ANG>) _param_ekf2_sel_imu_angle,
 		(ParamFloat<px4::params::EKF2_SEL_IMU_ACC>) _param_ekf2_sel_imu_accel,
-		(ParamFloat<px4::params::EKF2_SEL_IMU_VEL>) _param_ekf2_sel_imu_velocity
+		(ParamFloat<px4::params::EKF2_SEL_IMU_VEL>) _param_ekf2_sel_imu_velocity,
+		(ParamInt<px4::params::EKF2_SEL_Z_MODE>) _param_ekf2_sel_z_mode,
+		(ParamFloat<px4::params::EKF2_SEL_Z_DGATE>) _param_ekf2_sel_z_dgate
 	)
 };
 #endif // !EKF2SELECTOR_HPP

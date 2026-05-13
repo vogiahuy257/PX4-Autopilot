@@ -354,6 +354,8 @@ public:
 
 	HeightSensor getHeightSensorRef() const { return _height_sensor_ref; }
 
+	HeightSensor getConfiguredHeightSensorRef() const {  return static_cast<HeightSensor>(_params.height_sensor_ref); }
+
 #if defined(CONFIG_EKF2_AIRSPEED)
 	const auto &aid_src_airspeed() const { return _aid_src_airspeed; }
 #endif // CONFIG_EKF2_AIRSPEED
@@ -775,8 +777,20 @@ private:
 	// range height
 	void controlRangeHaglFusion(const imuSample &imu_delayed);
 	bool isConditionalRangeAidSuitable();
+
+	bool isStableFloorModeActive() const;
+	StableFloorState classifyStableFloorSurface(const estimator_aid_source1d_s &aid_src) const;
+
+	void updateStableFloorRangeHeightFusion(estimator_aid_source1d_s &aid_src,
+						const imuSample &imu_sample,
+						bool &update_height,
+						bool &update_terrain);
+
 	void stopRngHgtFusion();
 	void stopRngTerrFusion();
+
+	StableFloorState _stable_floor_state{StableFloorState::NORMAL_FLOOR};
+	uint64_t _time_last_stable_floor_event_us{0};
 #endif // CONFIG_EKF2_RANGE_FINDER
 
 #if defined(CONFIG_EKF2_OPTICAL_FLOW)

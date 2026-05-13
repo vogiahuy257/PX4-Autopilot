@@ -59,11 +59,13 @@
 #include <px4_platform_common/posix.h>
 #include <px4_platform_common/px4_work_queue/ScheduledWorkItem.hpp>
 #include <px4_platform_common/time.h>
+#include <px4_platform_common/events.h>
 #include <uORB/Publication.hpp>
 #include <uORB/PublicationMulti.hpp>
 #include <uORB/Subscription.hpp>
 #include <uORB/SubscriptionCallback.hpp>
 #include <uORB/SubscriptionMultiArray.hpp>
+#include <uORB/topics/mavlink_log.h>
 #include <uORB/topics/ekf2_timestamps.h>
 #include <uORB/topics/estimator_bias.h>
 #include <uORB/topics/estimator_bias3d.h>
@@ -87,6 +89,7 @@
 #include <uORB/topics/vehicle_odometry.h>
 #include <uORB/topics/vehicle_status.h>
 #include <uORB/topics/yaw_estimator_status.h>
+#include <uORB/topics/estimator_height_status.h>
 
 #if defined(CONFIG_EKF2_AIRSPEED)
 # include <uORB/topics/airspeed.h>
@@ -428,6 +431,10 @@ private:
 	uORB::PublicationMulti<estimator_sensor_bias_s>      _estimator_sensor_bias_pub{ORB_ID(estimator_sensor_bias)};
 	uORB::PublicationMulti<estimator_states_s>           _estimator_states_pub{ORB_ID(estimator_states)};
 	uORB::PublicationMulti<estimator_status_flags_s>     _estimator_status_flags_pub{ORB_ID(estimator_status_flags)};
+	uORB::PublicationMulti<estimator_height_status_s> _estimator_height_status_pub{ORB_ID(estimator_height_status)};
+	uint8_t _last_height_event_configured_ref{estimator_height_status_s::HEIGHT_REF_UNKNOWN};
+	uint8_t _last_height_event_active_ref{estimator_height_status_s::HEIGHT_REF_UNKNOWN};
+	bool _last_height_event_fallback{false};
 	uORB::PublicationMulti<estimator_status_s>           _estimator_status_pub{ORB_ID(estimator_status)};
 
 	uORB::PublicationMulti<estimator_aid_source1d_s> _estimator_aid_src_fake_hgt_pub{ORB_ID(estimator_aid_src_fake_hgt)};
@@ -438,6 +445,16 @@ private:
 	uORB::PublicationMulti<vehicle_local_position_s>     _local_position_pub;
 	uORB::PublicationMulti<vehicle_global_position_s>    _global_position_pub;
 	uORB::PublicationMulti<vehicle_odometry_s>           _odometry_pub;
+
+	void PublishHeightStatus(const hrt_abstime &timestamp);
+
+	void sendHeightReferenceEvent(const estimator_height_status_s &height_status);
+	void sendHeightReferenceFallbackEvent(uint8_t configured_ref, uint8_t active_ref);
+	void sendHeightReferenceRecoveredEvent(uint8_t active_ref);
+
+	uint8_t convertHeightSensorToHeightStatusRef(HeightSensor sensor) const;
+	uint8_t getHeightFuseMask() const;
+	uint8_t getRangeRole() const;
 
 #if defined(CONFIG_EKF2_WIND)
 	uORB::PublicationMulti<wind_s>              _wind_pub;
@@ -611,6 +628,12 @@ private:
 #if defined(CONFIG_EKF2_RANGE_FINDER)
 		// range finder fusion
 		(ParamExtInt<px4::params::EKF2_RNG_CTRL>) _param_ekf2_rng_ctrl,
+		(ParamExtInt<px4::params::EKF2_RNG_HGT_MD>) _param_ekf2_rng_hgt_mode,
+		(ParamExtFloat<px4::params::EKF2_RNG_SF_GATE>) _param_ekf2_rng_sf_gate,
+		(ParamExtFloat<px4::params::EKF2_RNG_SF_D_VZ>) _param_ekf2_rng_sf_d_vz,
+		(ParamExtFloat<px4::params::EKF2_RNG_SF_C_VZ>) _param_ekf2_rng_sf_c_vz,
+		(ParamExtFloat<px4::params::EKF2_RNG_SF_HOLD>) _param_ekf2_rng_sf_hold,
+		(ParamExtFloat<px4::params::EKF2_RNG_SF_REC>) _param_ekf2_rng_sf_rec,
 		(ParamExtFloat<px4::params::EKF2_RNG_DELAY>) _param_ekf2_rng_delay,
 		(ParamExtFloat<px4::params::EKF2_RNG_NOISE>) _param_ekf2_rng_noise,
 		(ParamExtFloat<px4::params::EKF2_RNG_SFE>) _param_ekf2_rng_sfe,

@@ -83,6 +83,7 @@ set(msg_files
 	EstimatorStates.msg
 	EstimatorStatus.msg
 	EstimatorStatusFlags.msg
+	EstimatorHeightStatus.msg
 	Event.msg
 	FigureEightStatus.msg
 	FailsafeFlags.msg

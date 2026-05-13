@@ -154,6 +154,19 @@ enum class RngCtrl : uint8_t {
 	ENABLED     = 2
 };
 
+
+// huy
+enum class RangeHeightMode : uint8_t {
+	LEGACY = 0,
+	STABLE_FLOOR = 1
+};
+
+enum class StableFloorState : uint8_t {
+	NORMAL_FLOOR = 0,
+	RAISED_SURFACE = 1,
+	LOWER_SURFACE = 2
+};
+
 enum class EvCtrl : uint8_t {
 	HPOS = (1 << 0),
 	VPOS = (1 << 1),
@@ -411,10 +424,20 @@ struct parameters {
 #if defined(CONFIG_EKF2_RANGE_FINDER)
 	// range finder fusion
 	int32_t rng_ctrl{static_cast<int32_t>(RngCtrl::CONDITIONAL)};
+	int32_t rng_hgt_mode{static_cast<int32_t>(RangeHeightMode::LEGACY)};
 
 	float range_delay_ms{5.0f};             ///< range finder measurement delay relative to the IMU (mSec)
 	float range_noise{0.1f};                ///< observation noise for range finder measurements (m)
 	float range_innov_gate{5.0f};           ///< range finder fusion innovation consistency gate size (STD)
+
+	// Stable floor mode:
+	// Used when range finder is the height reference, but sudden changes in the
+	// observed surface should not directly move local_position.z.
+	float rng_sf_gate{0.25f};               ///< surface change threshold for stable floor mode (m)
+	float rng_sf_descend_vz{0.30f};         ///< NED downward velocity gate for accepting real descent (m/s)
+	float rng_sf_climb_vz{0.30f};           ///< NED upward velocity gate for accepting real climb (m/s)
+	float rng_sf_hold{0.70f};               ///< hold time after detecting a raised/lower surface (s)
+	float rng_sf_recover_rate{0.10f};       ///< reserved recovery rate for future smooth re-acceptance (m/s)
 	float rng_sens_pitch{0.0f};             ///< Pitch offset of the range sensor (rad). Sensor points out along Z axis when offset is zero. Positive rotation is RH about Y axis.
 	float range_noise_scaler{0.0f};         ///< scaling from range measurement to noise (m/m)
 	float max_hagl_for_range_aid{5.0f};     ///< maximum height above ground for which we allow to use the range finder as height source (if rng_control == 1)

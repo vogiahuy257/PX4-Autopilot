@@ -18,6 +18,28 @@ parameters:
       type: float
       default: 7.0
       unit: deg/s
+
+    EKF2_SEL_Z_MODE:
+      description:
+        short: Selector vertical handover mode
+        long: Enables vertical output continuity when switching EKF instances.
+      type: int32
+      default: 1
+      min: 0
+      max: 1
+      values:
+        0: Legacy
+        1: Guard and offset
+
+    EKF2_SEL_Z_DGATE:
+      description:
+        short: Direct vertical switch gate
+        long: Maximum vertical output difference that allows direct EKF instance switch without offset.
+      type: float
+      default: 0.30
+      min: 0.0
+      unit: m
+
     EKF2_SEL_IMU_ANG:
       description:
         short: Selector angular threshold

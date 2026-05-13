@@ -415,6 +415,13 @@ void EKF2Selector::PublishVehicleAttitude()
 	}
 }
 
+void EKF2Selector::ApplyVerticalOutputOffset(vehicle_local_position_s &localPosition) const
+{
+	if (_selected_instance == _verticalOffsetInstance && PX4_ISFINITE(_verticalOutputOffsetZ)) {
+		localPosition.z += _verticalOutputOffsetZ;
+	}
+}
+
 void EKF2Selector::PublishVehicleLocalPosition()
 {
 	// selected estimator_local_position -> vehicle_local_position
@@ -427,6 +434,8 @@ void EKF2Selector::PublishVehicleLocalPosition()
 			_local_position_instance_prev = _instance[_selected_instance].estimator_local_position_sub.get_instance();
 			instance_change = true;
 		}
+
+		ApplyVerticalOutputOffset(local_position);
 
 		if (_local_position_last.timestamp != 0) {
 			// XY reset
@@ -541,12 +550,21 @@ void EKF2Selector::PublishVehicleLocalPosition()
 	}
 }
 
+void EKF2Selector::ApplyVerticalOutputOffset(vehicle_odometry_s &odometry) const
+{
+	if (_selected_instance == _verticalOffsetInstance && PX4_ISFINITE(_verticalOutputOffsetZ)) {
+		odometry.position[2] += _verticalOutputOffsetZ;
+	}
+}
+
 void EKF2Selector::PublishVehicleOdometry()
 {
 	// selected estimator_odometry -> vehicle_odometry
 	vehicle_odometry_s odometry;
 
 	if (_instance[_selected_instance].estimator_odometry_sub.update(&odometry)) {
+
+		ApplyVerticalOutputOffset(odometry);
 
 		bool instance_change = false;
 
@@ -781,9 +799,9 @@ void EKF2Selector::Run()
 
 		if (!_instance[_selected_instance].healthy.get_state()) {
 			// prefer the best healthy instance using a different IMU
-			if (!SelectInstance(best_ekf_different_imu)) {
+			if (!SelectInstanceWithVerticalHandover(best_ekf_different_imu)) {
 				// otherwise switch to the healthy instance with best overall test ratio
-				SelectInstance(best_ekf);
+				SelectInstanceWithVerticalHandover(best_ekf);
 			}
 
 		} else if (lower_error_available
@@ -793,14 +811,14 @@ void EKF2Selector::Run()
 
 			// if this instance has a significantly lower relative error to the active primary, we consider it as a
 			// better instance and would like to switch to it even if the current primary is healthy
-			SelectInstance(best_ekf_alternate);
+			SelectInstanceWithVerticalHandover(best_ekf_alternate);
 
 		} else if (_request_instance.load() != INVALID_INSTANCE) {
 
 			const uint8_t new_instance = _request_instance.load();
 
 			// attempt to switch to user manually selected instance
-			if (!SelectInstance(new_instance)) {
+			if (!SelectInstanceWithVerticalHandover(new_instance)) {
 				PX4_ERR("unable to switch to user selected instance %d", new_instance);
 			}
 
@@ -830,6 +848,81 @@ void EKF2Selector::Run()
 
 	// re-schedule as backup timeout
 	ScheduleDelayed(FILTER_UPDATE_PERIOD);
+}
+
+bool EKF2Selector::GetEstimatorLocalPositionForHandover(uint8_t instance, vehicle_local_position_s &localPosition)
+{
+	if (instance >= _available_instances) {
+		return false;
+	}
+
+	return _instance[instance].estimator_local_position_eval_sub.copy(&localPosition);
+}
+
+bool EKF2Selector::SelectInstanceWithVerticalHandover(uint8_t candidateInstance)
+{
+	if (candidateInstance == INVALID_INSTANCE || candidateInstance >= _available_instances) {
+		return false;
+	}
+
+	if (candidateInstance == _selected_instance) {
+		return true;
+	}
+
+	if (_selected_instance == INVALID_INSTANCE || _param_ekf2_sel_z_mode.get() == 0) {
+		_verticalOutputOffsetZ = 0.0f;
+		_verticalOffsetInstance = candidateInstance;
+
+		return SelectInstance(candidateInstance);
+	}
+
+	vehicle_local_position_s candidateLocalPosition{};
+
+	if (!GetEstimatorLocalPositionForHandover(candidateInstance, candidateLocalPosition)) {
+		// Không chặn switch nếu không đọc được local position.
+		// Quay về hành vi gần giống legacy để selector vẫn hoạt động.
+		_verticalOutputOffsetZ = 0.0f;
+		_verticalOffsetInstance = candidateInstance;
+
+		return SelectInstance(candidateInstance);
+	}
+
+	_verticalHandoverManager.configure(_param_ekf2_sel_z_dgate.get());
+
+	VerticalHandoverInput input{};
+	input.currentOutputValid = (_local_position_last.timestamp != 0) && PX4_ISFINITE(_local_position_last.z);
+	input.currentOutputZ = _local_position_last.z;
+	input.candidateRawZ = candidateLocalPosition.z;
+
+	const VerticalHandoverDecision decision = _verticalHandoverManager.evaluate(input);
+
+	switch (decision.action) {
+	case VerticalHandoverAction::DirectSwitch:
+		_verticalOutputOffsetZ = 0.0f;
+		_verticalOffsetInstance = candidateInstance;
+
+		events::send(events::ID("ekf2_sel_z_switch_direct"),
+			     events::Log::Info,
+			     "EKF2 selector switched with vertical output aligned");
+
+		return SelectInstance(candidateInstance);
+
+	case VerticalHandoverAction::OffsetSwitch:
+		_verticalOutputOffsetZ = decision.offsetZ;
+		_verticalOffsetInstance = candidateInstance;
+
+		events::send(events::ID("ekf2_sel_z_switch_offset"),
+			     events::Log::Warning,
+			     "EKF2 selector switched with vertical output offset");
+
+		return SelectInstance(candidateInstance);
+
+	case VerticalHandoverAction::KeepCurrent:
+	default:
+		// Chỉ xảy ra khi candidate z không finite.
+		// Không switch để tránh publish output không hợp lệ.
+		return false;
+	}
 }
 
 void EKF2Selector::PublishEstimatorSelectorStatus()
