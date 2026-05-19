@@ -1,4 +1,5 @@
-#pragma once
+#ifndef VERTICAL_HANDOVER_MANAGER_HPP
+#define VERTICAL_HANDOVER_MANAGER_HPP
 
 #include <px4_platform_common/defines.h>
 #include <cmath>
@@ -60,9 +61,9 @@ public:
 	 *
 	 * Logic:
 	 *   - Nếu chưa có output hiện tại hợp lệ thì switch trực tiếp.
-	 *   - Nếu |Δz| nhỏ thì switch trực tiếp.
-	 *   - Nếu |Δz| lớn thì switch kèm offset.
-	 *   - Không reject switch theo Δz.
+	 *   - Nếu |Delta_z| nhỏ thì switch trực tiếp.
+	 *   - Nếu |Delta_z| lớn thì switch kèm offset.
+	 *   - Không reject switch theo Delta_z.
 	 *
 	 * Output:
 	 *   Trả về DirectSwitch hoặc OffsetSwitch kèm offsetZ.
@@ -72,3 +73,5 @@ public:
 private:
 	float _directGate{0.30f};
 };
+
+#endif // VERTICAL_HANDOVER_MANAGER_HPP
